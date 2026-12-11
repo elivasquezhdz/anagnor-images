@@ -1161,6 +1161,110 @@ const AsciiFx=(function(){
 })();
 
 /* ================================================================== */
+/*  Poster Mosaic: photomosaic built from IMDb movie posters           */
+/*  Tiles: 2400 posters from the Kaggle "Movie Genre from its Poster"  */
+/*  dataset, packed 48×72 into assets/mosaic/posters-N.jpg (loaded on  */
+/*  first use). Each tile is described by the Lab colour of a 2×3 grid */
+/*  of sub-cells; every mosaic cell picks the nearest tile, skipping   */
+/*  tiles already used nearby so the same poster doesn't clump.        */
+/* ================================================================== */
+const MosaicFx=(function(){
+  const DIR='assets/mosaic/', TW=48, TH=72, COLS=40, ROWS=15, SHEETS=4, PER=COLS*ROWS;
+  const SX=2, SY=3, F=SX*SY*3;                 // sub-cells per tile → feature length
+  let lib=null, loading=null;
+  function srgbLin(v){ v/=255; return v>0.04045?Math.pow((v+0.055)/1.055,2.4):v/12.92; }
+  const LIN=new Float32Array(256); for(let i=0;i<256;i++) LIN[i]=srgbLin(i);
+  function fLab(t){ return t>0.008856?Math.cbrt(t):7.787*t+16/116; }
+  function toLab(r,g,b,out,o){                 // r,g,b in 0..255 (floats ok, averaged in linear space by caller)
+    const R=srgbLin(r),G=srgbLin(g),B=srgbLin(b);
+    const x=fLab((0.4124*R+0.3576*G+0.1805*B)/0.95047), y=fLab(0.2126*R+0.7152*G+0.0722*B), z=fLab((0.0193*R+0.1192*G+0.9505*B)/1.08883);
+    out[o]=116*y-16; out[o+1]=500*(x-y); out[o+2]=200*(y-z);
+  }
+  // Lab features of a w×h RGBA buffer split into a gx×gy grid of cells, each cell SX×SY sub-cells.
+  function features(d,W,gx,gy,cw,ch,out){
+    const sw=cw/SX, sh=ch/SY;
+    for(let cy=0;cy<gy;cy++) for(let cx=0;cx<gx;cx++){
+      const base=(cy*gx+cx)*F;
+      for(let sy=0;sy<SY;sy++) for(let sx=0;sx<SX;sx++){
+        const x0=Math.round(cx*cw+sx*sw), x1=Math.round(cx*cw+(sx+1)*sw), y0=Math.round(cy*ch+sy*sh), y1=Math.round(cy*ch+(sy+1)*sh);
+        let r=0,g=0,b=0,n=0;
+        for(let y=y0;y<y1;y++){ let o=(y*W+x0)*4; for(let x=x0;x<x1;x++,o+=4){ r+=LIN[d[o]];g+=LIN[d[o+1]];b+=LIN[d[o+2]];n++; } }
+        n=n||1; const back=v=>{ v/=n; return 255*(v<=0.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-0.055); };
+        toLab(back(r),back(g),back(b),out,base+(sy*SX+sx)*3);
+      }
+    }
+  }
+  function loadImg(src){ return new Promise((res,rej)=>{ const im=new Image(); im.onload=()=>res(im); im.onerror=()=>rej(new Error('could not load '+src)); im.src=src; }); }
+  function load(){
+    if(lib) return Promise.resolve(lib);
+    if(loading) return loading;
+    loading=Promise.all(Array.from({length:SHEETS},(_,i)=>loadImg(DIR+'posters-'+i+'.jpg'))).then(imgs=>{
+      const sheets=[], feat=new Float32Array(SHEETS*PER*F), mean=new Float32Array(SHEETS*PER*3);
+      imgs.forEach((im,s)=>{
+        const c=newCanvas(im.naturalWidth,im.naturalHeight), x=c.getContext('2d'); x.drawImage(im,0,0); sheets.push(c);
+        const d=x.getImageData(0,0,c.width,c.height).data, tmp=new Float32Array(PER*F);
+        features(d,c.width,COLS,ROWS,TW,TH,tmp); feat.set(tmp,s*PER*F);
+      });
+      const N=SHEETS*PER;
+      for(let t=0;t<N;t++){ for(let k=0;k<3;k++){ let s=0; for(let q=0;q<SX*SY;q++) s+=feat[t*F+q*3+k]; mean[t*3+k]=s/(SX*SY); } }
+      lib={sheets,feat,mean,N}; return lib;
+    }).catch(e=>{ loading=null; throw new Error('Poster tiles failed to load ('+e.message+')'); });
+    return loading;
+  }
+  async function render(src,p,alive){
+    const L=await load();
+    const cols=Math.max(10,Math.min(240,(+p.tiles|0)||90));
+    const rows=Math.max(1,Math.round(cols*src.height/(src.width*1.5)));     // cells keep the posters' 2:3 shape
+    // Output tile width: requested size, shrunk if the canvas would exceed what browsers can hold.
+    const maxArea=isIOS()?16e6:100e6, maxDim=isIOS()?8192:16384;
+    let tw=Math.max(8,(+p.tileSize|0)||48);
+    while(tw>8 && (cols*tw>maxDim || rows*Math.round(tw*1.5)>maxDim || cols*tw*rows*Math.round(tw*1.5)>maxArea)) tw--;
+    const th=Math.round(tw*1.5), W=cols*tw, H=rows*th;
+    // Target features: sample the source at SX×SY pixels per cell.
+    const sc=newCanvas(cols*SX*2,rows*SY*2), sx=sc.getContext('2d'); sx.imageSmoothingEnabled=true; sx.imageSmoothingQuality='high';
+    sx.drawImage(src,0,0,sc.width,sc.height);
+    const tf=new Float32Array(cols*rows*F); features(sx.getImageData(0,0,sc.width,sc.height).data,sc.width,cols,rows,SX*2,SY*2,tf);
+    const detail=p.match!=='color', radius=Math.max(0,+p.variety|0), N=L.N, feat=L.feat, mean=L.mean;
+    const pick=new Int32Array(cols*rows).fill(-1);
+    // Visit cells in a shuffled order so repeats spread out evenly instead of following the raster.
+    const order=Array.from({length:cols*rows},(_,i)=>i); let seed=1337;
+    for(let i=order.length-1;i>0;i--){ seed=(seed*1103515245+12345)&0x7fffffff; const j=seed%(i+1); const t=order[i]; order[i]=order[j]; order[j]=t; }
+    const K=Math.min(N,(2*radius+1)*(2*radius+1)+1), bestD=new Float64Array(K), bestT=new Int32Array(K);
+    let last=performance.now();
+    for(let n=0;n<order.length;n++){
+      const cell=order[n], cx=cell%cols, cy=(cell/cols)|0, fo=cell*F;
+      let mL=0,ma=0,mb=0; if(!detail){ for(let q=0;q<SX*SY;q++){ mL+=tf[fo+q*3]; ma+=tf[fo+q*3+1]; mb+=tf[fo+q*3+2]; } mL/=SX*SY; ma/=SX*SY; mb/=SX*SY; }
+      let cnt=0;
+      for(let t=0;t<N;t++){
+        let d;
+        if(detail){ d=0; const to=t*F; for(let k=0;k<F;k++){ const e=tf[fo+k]-feat[to+k]; d+=e*e; } }
+        else { const a=mL-mean[t*3], b=ma-mean[t*3+1], c=mb-mean[t*3+2]; d=a*a+b*b+c*c; }
+        if(cnt<K){ let i=cnt++; while(i>0&&bestD[i-1]>d){ bestD[i]=bestD[i-1]; bestT[i]=bestT[i-1]; i--; } bestD[i]=d; bestT[i]=t; }
+        else if(d<bestD[K-1]){ let i=K-1; while(i>0&&bestD[i-1]>d){ bestD[i]=bestD[i-1]; bestT[i]=bestT[i-1]; i--; } bestD[i]=d; bestT[i]=t; }
+      }
+      let chosen=bestT[0];
+      if(radius>0){
+        for(let k=0;k<cnt;k++){ const t=bestT[k]; let clash=false;
+          for(let y=Math.max(0,cy-radius);y<=Math.min(rows-1,cy+radius)&&!clash;y++)
+            for(let x=Math.max(0,cx-radius);x<=Math.min(cols-1,cx+radius);x++) if(pick[y*cols+x]===t){ clash=true; break; }
+          if(!clash){ chosen=t; break; } }
+      }
+      pick[cell]=chosen;
+      if(performance.now()-last>30){ if(alive&&!alive()) return null; await new Promise(r=>setTimeout(r,0)); last=performance.now(); }
+    }
+    const out=newCanvas(W,H), x=out.getContext('2d'); x.imageSmoothingEnabled=true; x.imageSmoothingQuality='high';
+    for(let cell=0;cell<pick.length;cell++){
+      const t=pick[cell], s=(t/PER)|0, i=t%PER;
+      x.drawImage(L.sheets[s],(i%COLS)*TW,((i/COLS)|0)*TH,TW,TH,(cell%cols)*tw,((cell/cols)|0)*th,tw,th);
+    }
+    const blend=Math.max(0,Math.min(100,+p.blend||0))/100;   // tint the posters toward the original picture
+    if(blend>0){ x.globalAlpha=blend; x.drawImage(src,0,0,W,H); x.globalAlpha=1; }
+    return out;
+  }
+  return { render, load };
+})();
+
+/* ================================================================== */
 /*  Horizontal / Vertical Fill core                                    */
 /* ================================================================== */
 const FillFx=(function(){
@@ -2297,6 +2401,25 @@ const NODE_TYPES={
     ],
     process(inputs,p){ const src=inputs[0]; if(!src) return null; return AsciiFx.render(src,p); }
   },
+  mosaic:{
+    title:'Poster Mosaic', icon:'🎬', inputs:['Image'], async:true,
+    params:[
+      {type:'note',label:'Rebuilds the image out of 2,400 IMDb movie posters: each cell gets the poster whose colours match it best. Output is high-res (tiles across × poster width).'},
+      {key:'tiles',label:'Posters across',type:'range',min:20,max:240,step:5,default:90},
+      {key:'tileSize',label:'Poster width (output)',type:'range',min:16,max:120,step:4,default:48,suffix:' px'},
+      {key:'match',label:'Matching',type:'select',options:[{value:'detail',label:'Detail (2×3 colour layout)'},{value:'color',label:'Average colour'}],default:'detail'},
+      {key:'variety',label:'No-repeat radius',type:'range',min:0,max:8,step:1,default:3,suffix:' cells'},
+      {key:'blend',label:'Colour blend',type:'range',min:0,max:80,step:5,default:20,suffix:'%'},
+      {type:'note',label:'Posters: Kaggle “Movie Genre from its Poster” (IMDb)',href:'https://www.kaggle.com/datasets/neha1703/movie-genre-from-its-poster'},
+    ],
+    async process(inputs,p,node){
+      const src=inputs[0]; if(!src) return null;
+      const tok=(node._mosTok=(node._mosTok||0)+1), alive=()=>node._mosTok===tok;
+      const out=await MosaicFx.render(src,p,alive);
+      if(!alive()) return node._out||null;
+      return out;
+    }
+  },
   grid:{
     title:'Photo Grid', icon:'🪟',
     inputs:['1','2','3','4','5','6','7','8','9'], dynamicInputs:'count', maxInputs:9,
@@ -2447,7 +2570,7 @@ const NODE_TYPES={
 };
 
 // Order the palette buttons.
-const PALETTE=['source','crop','fgbg','chroma','homography','tiletilt','wave','fill','weave','collage','palette','ascii','grid','primitive','invert','pixelate','blur','vampire','boxes','channel','slideshow'];
+const PALETTE=['source','crop','fgbg','chroma','homography','tiletilt','wave','fill','weave','collage','palette','ascii','mosaic','grid','primitive','invert','pixelate','blur','vampire','boxes','channel','slideshow'];
 
 /* ================================================================== */
 /*  Graph state                                                        */

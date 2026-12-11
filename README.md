@@ -35,6 +35,7 @@ node-graph editor around them is new.
 | 🪞 **4-Way Collage** | 1 | Mirrored 2×2 mosaic sliced and interleaved into a kaleidoscope. |
 | 🎨 **Color Grade** | 1 | A full Lightroom-style develop panel (exposure, tone, colour grade, grain, vignette, black & white…) with presets: **Vampire**, **Mono**, **Noir** and **Silvertone**. |
 | 🧍 **Foreground / Background** | 1 | Segments the subject with [MediaPipe Selfie Segmentation](https://google.github.io/mediapipe/solutions/selfie_segmentation) (runs in-browser) and applies an operation to the **foreground** or the **background**: invert, collage, chroma, low-res, fill or blur. |
+| 🎬 **Poster Mosaic** | 1 | Photomosaic: rebuilds the image from 2,400 IMDb movie posters ([Kaggle dataset](https://www.kaggle.com/datasets/neha1703/movie-genre-from-its-poster)). Each cell gets the poster whose 2×3 colour layout (Lab) matches best, with a no-repeat radius and optional colour blend. High-res output — up to ~12000 px wide. |
 | 🧩 **Boxes** | 2–5 | Splits each image into an `N×N` grid and interleaves the cells between images. |
 | 🎛️ **Channel Merge** | 1–6 | Tints each input by luminance into a colour layer (R/G/B/C/Y/M) and adds them (additive light). |
 | 👁️ **Preview** | 1 | A larger preview + download for the end of a pipeline. |
