@@ -1163,13 +1163,13 @@ const AsciiFx=(function(){
 /* ================================================================== */
 /*  Poster Mosaic: photomosaic built from IMDb movie posters           */
 /*  Tiles: 2400 posters from the Kaggle "Movie Genre from its Poster"  */
-/*  dataset, packed 48×72 into assets/mosaic/posters-N.jpg (loaded on  */
+/*  dataset, packed 96×144 into assets/mosaic/posters-N.jpg (loaded on */
 /*  first use). Each tile is described by the Lab colour of a 2×3 grid */
 /*  of sub-cells; every mosaic cell picks the nearest tile, skipping   */
 /*  tiles already used nearby so the same poster doesn't clump.        */
 /* ================================================================== */
 const MosaicFx=(function(){
-  const DIR='assets/mosaic/', TW=48, TH=72, COLS=40, ROWS=15, SHEETS=4, PER=COLS*ROWS;
+  const DIR='assets/mosaic/', TW=96, TH=144, COLS=40, ROWS=15, SHEETS=4, PER=COLS*ROWS;
   const SX=2, SY=3, F=SX*SY*3;                 // sub-cells per tile → feature length
   let lib=null, loading=null;
   function srgbLin(v){ v/=255; return v>0.04045?Math.pow((v+0.055)/1.055,2.4):v/12.92; }
@@ -1217,7 +1217,7 @@ const MosaicFx=(function(){
     const rows=Math.max(1,Math.round(cols*src.height/(src.width*1.5)));     // cells keep the posters' 2:3 shape
     // Output tile width: requested size, shrunk if the canvas would exceed what browsers can hold.
     const maxArea=isIOS()?16e6:100e6, maxDim=isIOS()?8192:16384;
-    let tw=Math.max(8,(+p.tileSize|0)||48);
+    let tw=Math.max(8,(+p.tileSize|0)||64);
     while(tw>8 && (cols*tw>maxDim || rows*Math.round(tw*1.5)>maxDim || cols*tw*rows*Math.round(tw*1.5)>maxArea)) tw--;
     const th=Math.round(tw*1.5), W=cols*tw, H=rows*th;
     // Target features: sample the source at SX×SY pixels per cell.
@@ -2406,7 +2406,7 @@ const NODE_TYPES={
     params:[
       {type:'note',label:'Rebuilds the image out of 2,400 IMDb movie posters: each cell gets the poster whose colours match it best. Output is high-res (tiles across × poster width).'},
       {key:'tiles',label:'Posters across',type:'range',min:20,max:240,step:5,default:90},
-      {key:'tileSize',label:'Poster width (output)',type:'range',min:16,max:120,step:4,default:48,suffix:' px'},
+      {key:'tileSize',label:'Poster width (output)',type:'range',min:16,max:144,step:4,default:64,suffix:' px'},
       {key:'match',label:'Matching',type:'select',options:[{value:'detail',label:'Detail (2×3 colour layout)'},{value:'color',label:'Average colour'}],default:'detail'},
       {key:'variety',label:'No-repeat radius',type:'range',min:0,max:8,step:1,default:3,suffix:' cells'},
       {key:'blend',label:'Colour blend',type:'range',min:0,max:80,step:5,default:20,suffix:'%'},

@@ -41,7 +41,7 @@ SOFTWARE.
 ## Poster Mosaic block
 
 The poster tiles in `docs/assets/mosaic/` are 2,400 movie posters (downscaled
-to 48×72) from the Kaggle dataset **Movie Genre from its Poster**
+to 96×144) from the Kaggle dataset **Movie Genre from its Poster**
 (<https://www.kaggle.com/datasets/neha1703/movie-genre-from-its-poster>), whose
 poster images come from IMDb. Posters remain the property of their respective
 rights holders. The atlas is built with `tools/build_poster_atlas.py`.

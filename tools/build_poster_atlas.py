@@ -3,11 +3,12 @@
 # Posters: Kaggle "Movie Genre from its Poster" (neha1703/movie-genre-from-its-poster):
 # the bundled SampleMoviePosters plus posters fetched from the URLs in MovieGenre.csv.
 # Keeps 2:3 posters, drops blank ones, then picks 2400 spread evenly over Lab colour bins.
+# Tile size: TILE_W env var (default 96 → 96×144), JPEG quality: JPEG_Q (default 82; the shipped atlas used 80).
 import sys,os,glob,random,json
 import numpy as np
 from PIL import Image
 src=sys.argv[1:-1]; out=sys.argv[-1]
-TW,TH=48,72; N=2400; COLS,ROWS=40,15
+TW=int(os.environ.get('TILE_W','96')); TH=TW*3//2; N=2400; COLS,ROWS=40,15
 files=[]
 for d in src: files+=sorted(glob.glob(os.path.join(d,'*.jpg')))
 seen=set(); tiles=[]
@@ -45,6 +46,6 @@ per=COLS*ROWS; ns=(len(pick)+per-1)//per
 for s in range(ns):
     sh=Image.new('RGB',(COLS*TW,ROWS*TH))
     for j,im in enumerate(pick[s*per:(s+1)*per]): sh.paste(im,((j%COLS)*TW,(j//COLS)*TH))
-    sh.save(os.path.join(out,f'posters-{s}.jpg'),quality=84,optimize=True,progressive=True)
+    sh.save(os.path.join(out,f'posters-{s}.jpg'),quality=int(os.environ.get('JPEG_Q','82')),optimize=True,progressive=True)
 json.dump({'tileW':TW,'tileH':TH,'cols':COLS,'rows':ROWS,'sheets':ns,'count':len(pick)},open(os.path.join(out,'meta.json'),'w'))
 print(ns,'sheets')
