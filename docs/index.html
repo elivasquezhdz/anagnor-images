@@ -1163,13 +1163,15 @@ const AsciiFx=(function(){
 /* ================================================================== */
 /*  Poster Mosaic: photomosaic built from IMDb movie posters           */
 /*  Tiles: 2400 posters from the Kaggle "Movie Genre from its Poster"  */
-/*  dataset, packed 96×144 into assets/mosaic/posters-N.jpg (loaded on */
-/*  first use). Each tile is described by the Lab colour of a 2×3 grid */
-/*  of sub-cells; every mosaic cell picks the nearest tile, skipping   */
-/*  tiles already used nearby so the same poster doesn't clump.        */
+/*  dataset, 96×144 each, packed 20×10 into 12 baseline JPEGs at      */
+/*  assets/mosaic/posters-N.jpg (loaded on first use, kept small so    */
+/*  iPhone Safari can decode them). Each tile is described by the Lab  */
+/*  colour of a 2×3 grid of sub-cells; every mosaic cell picks the     */
+/*  nearest tile, skipping tiles already used nearby so the same       */
+/*  poster doesn't clump.                                              */
 /* ================================================================== */
 const MosaicFx=(function(){
-  const DIR='assets/mosaic/', TW=96, TH=144, COLS=40, ROWS=15, SHEETS=4, PER=COLS*ROWS;
+  const DIR='assets/mosaic/', TW=96, TH=144, COLS=20, ROWS=10, SHEETS=12, PER=COLS*ROWS;
   const SX=2, SY=3, F=SX*SY*3;                 // sub-cells per tile → feature length
   let lib=null, loading=null;
   function srgbLin(v){ v/=255; return v>0.04045?Math.pow((v+0.055)/1.055,2.4):v/12.92; }
@@ -1198,17 +1200,22 @@ const MosaicFx=(function(){
   function load(){
     if(lib) return Promise.resolve(lib);
     if(loading) return loading;
-    loading=Promise.all(Array.from({length:SHEETS},(_,i)=>loadImg(DIR+'posters-'+i+'.jpg'))).then(imgs=>{
-      const sheets=[], feat=new Float32Array(SHEETS*PER*F), mean=new Float32Array(SHEETS*PER*3);
-      imgs.forEach((im,s)=>{
-        const c=newCanvas(im.naturalWidth,im.naturalHeight), x=c.getContext('2d'); x.drawImage(im,0,0); sheets.push(c);
-        const d=x.getImageData(0,0,c.width,c.height).data, tmp=new Float32Array(PER*F);
-        features(d,c.width,COLS,ROWS,TW,TH,tmp); feat.set(tmp,s*PER*F);
-      });
+    // Sheets are loaded one at a time and kept as <img> elements (not canvas copies): iPhone Safari
+    // has a tight image-decode / canvas memory budget and fails on big sheets loaded all at once.
+    loading=(async()=>{
+      const sheets=[], feat=new Float32Array(SHEETS*PER*F), mean=new Float32Array(SHEETS*PER*3), tmp=new Float32Array(PER*F);
+      const c=newCanvas(COLS*TW,ROWS*TH), x=c.getContext('2d',{willReadFrequently:true});
+      for(let s=0;s<SHEETS;s++){
+        const im=await loadImg(DIR+'posters-'+s+'.jpg');
+        x.clearRect(0,0,c.width,c.height); x.drawImage(im,0,0);
+        features(x.getImageData(0,0,c.width,c.height).data,c.width,COLS,ROWS,TW,TH,tmp); feat.set(tmp,s*PER*F);
+        sheets.push(im);
+      }
+      c.width=c.height=1;                       // release the scratch canvas memory now (matters on iOS)
       const N=SHEETS*PER;
       for(let t=0;t<N;t++){ for(let k=0;k<3;k++){ let s=0; for(let q=0;q<SX*SY;q++) s+=feat[t*F+q*3+k]; mean[t*3+k]=s/(SX*SY); } }
       lib={sheets,feat,mean,N}; return lib;
-    }).catch(e=>{ loading=null; throw new Error('Poster tiles failed to load ('+e.message+')'); });
+    })().catch(e=>{ loading=null; throw new Error('Poster tiles failed to load ('+e.message+')'); });
     return loading;
   }
   async function render(src,p,alive){
