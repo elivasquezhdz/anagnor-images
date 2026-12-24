@@ -153,7 +153,7 @@
   .node .head .x:hover{color:var(--danger)}
   .node .head .dup{cursor:pointer;color:var(--muted);border:none;background:transparent;font-size:.95rem;
     padding:0 2px;line-height:1;border-radius:5px}
-  .node .head .dup:hover{color:var(--accent-2)}
+  .node .head .dup:hover,.node .head .dup.open{color:var(--accent-2)}
   .node .body{padding:9px 10px;position:relative;z-index:2}
   .dlbtn{
     background:var(--accent-2);color:#0b1220;border:none;border-radius:7px;
@@ -361,7 +361,8 @@
     on a computer you can also just drag between the dots. <b>Tap a block</b> to see its result in the
     right-side preview (download it there). Its controls stay visible on the box. <b>To disconnect:</b>
     tap a block's connected <b>left</b> dot (on a computer you can also tap the wire). Drag the empty canvas to
-    pan, pinch or scroll to zoom. Use <b>⧉</b> to duplicate a block, and
+    pan, pinch or scroll to zoom. Use <b>⇄</b> to replace a block
+    with another (its connections are kept), <b>⧉</b> to duplicate it, and
     <b>⬇ JSON / ⬇ ZIP</b> up top to export your project.
     <br><span style="color:var(--muted)">The <b>🔺 Primitive</b> block is a JavaScript port of
     <a href="https://github.com/fogleman/primitive" target="_blank" rel="noopener" style="color:var(--accent-2)">fogleman/primitive</a>
@@ -2638,6 +2639,36 @@ function duplicateNode(id){
   });
   selectNode(copy.id); drawWires(); scheduleEval();
 }
+// Swap a block for one of another type, in place: same position, and every
+// connection that still makes sense is kept. The new block starts at its defaults.
+function replaceNode(id,type){
+  const old=NODES[id]; if(!old || !NODE_TYPES[type] || type===old.type) return;
+  pushUndo();
+  if(armed) clearArmed();
+  const oldT=NODE_TYPES[old.type], newT=NODE_TYPES[type];
+  const n=addNode(type,old.x,old.y);
+  // Incoming: image wires go to image ports, a mask wire only to a mask port.
+  const live=s=> s!=null && NODES[s] ? s : null;
+  const images=old.inputs.map((s,i)=> i===oldT.maskPort?null:live(s));
+  const wired=images.filter(s=>s!=null);
+  if(newT.dynamicInputs && wired.length>n.inputs.length){      // grow to fit what was connected
+    n.params[newT.dynamicInputs]=String(Math.min(newT.maxInputs||9, wired.length));
+    buildParams(n,n.el.querySelector('.params')); rebuildInputs(n);
+  }
+  const ports=n.inputs.map((_,i)=>i).filter(i=>i!==newT.maskPort);
+  // Keep each wire on its own port number if they all fit; otherwise close the gaps.
+  const fits=images.every((s,i)=> s==null || i<ports.length);
+  (fits?images:wired).forEach((s,i)=>{ if(s!=null && i<ports.length) n.inputs[ports[i]]=s; });
+  if(oldT.maskPort!=null && newT.maskPort!=null) n.inputs[newT.maskPort]=live(old.inputs[oldT.maskPort]);
+  // Outgoing: everything the old block fed is now fed by the new one.
+  Object.values(NODES).forEach(dst=>{ dst.inputs=dst.inputs.map(s=> s===id?n.id:s); });
+  const had=old.inputs.filter(s=>live(s)!=null).length, kept=n.inputs.filter(s=>s!=null).length;
+  if(old.el) old.el.remove();
+  delete NODES[id];
+  selectNode(n.id); drawWires(); scheduleEval();
+  const lost=had-kept;
+  toast(oldT.title+' → '+newT.title+(lost?' ('+lost+' input connection'+(lost>1?'s':'')+' didn\'t fit)':''));
+}
 function removeNode(id){
   const n=NODES[id]; if(!n) return;
   pushUndo();
@@ -2719,10 +2750,17 @@ function renderNode(node){
   const dup=document.createElement('button'); dup.className='dup'; dup.textContent='⧉'; dup.title='Duplicate block';
   dup.addEventListener('pointerdown',e=>e.stopPropagation());
   dup.addEventListener('click',e=>{ e.stopPropagation(); duplicateNode(node.id); });
+  const swap=document.createElement('button'); swap.className='dup swap'; swap.textContent='⇄'; swap.title='Replace with another block';
+  swap.setAttribute('aria-label','Replace with another block');
+  swap.addEventListener('pointerdown',e=>e.stopPropagation());
+  swap.addEventListener('click',e=>{ e.stopPropagation();
+    if(openDropdown&&openDropdown.trig===swap){ closeDropdown(); return; }
+    openMenu(swap, PALETTE.filter(k=>k!==node.type).map(k=>({
+      label:NODE_TYPES[k].icon+' '+NODE_TYPES[k].title, onPick:()=>replaceNode(node.id,k) })), 200); });
   const x=document.createElement('button'); x.className='x'; x.textContent='×'; x.title='Delete block';
   x.addEventListener('pointerdown',e=>e.stopPropagation());
   x.addEventListener('click',e=>{ e.stopPropagation(); removeNode(node.id); });
-  head.appendChild(dup); head.appendChild(x);
+  head.appendChild(swap); head.appendChild(dup); head.appendChild(x);
   el.appendChild(head);
 
   // body
@@ -2813,6 +2851,31 @@ function closeDropdown(){
   window.removeEventListener('scroll',d.close,true);
   window.removeEventListener('resize',d.close);
 }
+// Pop up a list of {label, sel, onPick} next to the control that opened it.
+function openMenu(trig,items,minWidth){
+  closeDropdown();
+  const pop=document.createElement('div'); pop.className='dd-pop';
+  items.forEach(it=>{
+    const b=document.createElement('button'); b.type='button';
+    b.className='dd-opt'+(it.sel?' sel':''); b.textContent=it.label;
+    b.addEventListener('click',ev=>{ ev.stopPropagation(); closeDropdown(); it.onPick(); });
+    pop.appendChild(b);
+  });
+  document.body.appendChild(pop);
+  const r=trig.getBoundingClientRect(); const pw=Math.max(r.width,minWidth);
+  pop.style.width=pw+'px';
+  pop.style.left=Math.max(8,Math.min(r.left, window.innerWidth-pw-8))+'px';
+  const ph=pop.offsetHeight;
+  if(r.bottom+ph+6<=window.innerHeight) pop.style.top=(r.bottom+4)+'px';
+  else if(r.top-ph-6>=0)                pop.style.top=(r.top-ph-4)+'px';
+  else                                  pop.style.top=Math.max(8,window.innerHeight-ph-8)+'px';
+  trig.classList.add('open');
+  const outside=e=>{ if(pop.contains(e.target)||trig.contains(e.target)) return; closeDropdown(); };
+  const close=e=>{ if(e&&e.type==='scroll'&&pop.contains(e.target)) return; closeDropdown(); };   // scrolling the list itself keeps it open
+  document.addEventListener('pointerdown',outside,true);
+  window.addEventListener('scroll',close,true); window.addEventListener('resize',close);
+  openDropdown={trig,pop,outside,close};
+}
 function buildSelect(pd,node,onChange){
   const trig=document.createElement('button'); trig.type='button'; trig.className='dd';
   const val=document.createElement('span'); val.className='dd-val';
@@ -2822,28 +2885,8 @@ function buildSelect(pd,node,onChange){
   function sync(){ val.textContent=labelFor(node.params[pd.key]); }
   sync(); trig._sync=sync;
   function open(){
-    closeDropdown();
-    const pop=document.createElement('div'); pop.className='dd-pop';
-    pd.options.forEach(o=>{
-      const b=document.createElement('button'); b.type='button';
-      b.className='dd-opt'+(String(o.value)===String(node.params[pd.key])?' sel':''); b.textContent=o.label;
-      b.addEventListener('click',ev=>{ ev.stopPropagation(); markEdit(node.id+'|'+pd.key); node.params[pd.key]=o.value; sync(); closeDropdown(); onChange&&onChange(); });
-      pop.appendChild(b);
-    });
-    document.body.appendChild(pop);
-    const r=trig.getBoundingClientRect(); const pw=Math.max(r.width,150);
-    pop.style.width=pw+'px';
-    pop.style.left=Math.max(8,Math.min(r.left, window.innerWidth-pw-8))+'px';
-    const ph=pop.offsetHeight;
-    if(r.bottom+ph+6<=window.innerHeight) pop.style.top=(r.bottom+4)+'px';
-    else if(r.top-ph-6>=0)                pop.style.top=(r.top-ph-4)+'px';
-    else                                  pop.style.top=Math.max(8,window.innerHeight-ph-8)+'px';
-    trig.classList.add('open');
-    const outside=e=>{ if(pop.contains(e.target)||trig.contains(e.target)) return; closeDropdown(); };
-    const close=()=>closeDropdown();
-    document.addEventListener('pointerdown',outside,true);
-    window.addEventListener('scroll',close,true); window.addEventListener('resize',close);
-    openDropdown={trig,pop,outside,close};
+    openMenu(trig, pd.options.map(o=>({ label:o.label, sel:String(o.value)===String(node.params[pd.key]),
+      onPick:()=>{ markEdit(node.id+'|'+pd.key); node.params[pd.key]=o.value; sync(); onChange&&onChange(); } })), 150);
   }
   trig.addEventListener('pointerdown',e=>e.stopPropagation());   // don't start a node drag
   trig.addEventListener('click',e=>{ e.stopPropagation(); (openDropdown&&openDropdown.trig===trig)?closeDropdown():open(); });

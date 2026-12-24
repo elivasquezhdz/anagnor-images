@@ -21,6 +21,8 @@ node-graph editor around them is new.
   live and flows downstream.
 - **Pan** by dragging the empty canvas, **zoom** with the scroll wheel, and click a
   wire to remove it.
+- **Replace a block** with the **⇄** button in its header: pick another type and it
+  takes the same place, keeping the connections that fit.
 - Every block previews its own output, so you can **download a PNG** from any block.
 
 ## Blocks
