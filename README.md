@@ -30,6 +30,7 @@ node-graph editor around them is new.
 | Block | Inputs | What it does |
 |-------|:------:|--------------|
 | 🖼️ **Image** | – | The source. Uses a built-in sample until you upload your own; rotate in 90° steps and flip. |
+| 🌠 **Long Exposure** | – | Turns a video into one long-exposure photo, adding light in linear space: **Average** (silky water, crowds vanish), **Light trails** (brightest value per pixel) or a mix. Pick the range, number of sampled frames and exposure. Works best on tripod footage; output up to 1600 px. |
 | 📐 **Crop & Straighten** | 1 | iOS-Photos-style orientation — Straighten (roll), Vertical (pitch) and Horizontal (yaw) perspective, with auto-fill zoom to hide empty corners — then crop by edge insets and aspect ratio. |
 | 🌈 **Chroma Shift** | 1 | Offsets two colour channels for an RGB-glitch / aberration look (recursive iterations). |
 | 〰️ **Wave Slice** | 1 | Cuts the image into vertical or horizontal slices of selectable thickness and shifts each along a sine wave (frequency, magnitude, phase). Pixels pushed off one edge wrap back in on the opposite edge. |

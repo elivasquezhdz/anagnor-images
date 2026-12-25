@@ -2238,7 +2238,122 @@ function tiletiltParams(){
   ];
 }
 
+/* ================================================================== */
+/*  Long exposure — a video's light accumulated into one photo.        */
+/*  Frames are sampled by seeking and summed in linear light. The sum   */
+/*  and the per-pixel maximum are kept with the video, so mode / trail  */
+/*  strength / exposure re-develop without decoding the video again.    */
+/* ================================================================== */
+const SUPERSEDED={};            // process() result: a newer run replaced this one — don't cache it
+const LongExpFx=(function(){
+  const MAX_SIDE=1600, TIMEOUT=20000;
+  const TO_LIN=new Float32Array(256);
+  for(let i=0;i<256;i++){ const v=i/255; TO_LIN[i]=v<=0.04045?v/12.92:Math.pow((v+0.055)/1.055,2.4); }
+  const TO_SRGB=new Uint8Array(65536);
+  for(let i=0;i<65536;i++){ const v=i/65535; TO_SRGB[i]=Math.round(255*(v<=0.0031308?v*12.92:1.055*Math.pow(v,1/2.4)-0.055)); }
+  const wait=ms=>new Promise(res=>setTimeout(res,ms));
+
+  function once(v,ev,act){                       // act(), then wait for the event (or an error / timeout)
+    return new Promise((res,rej)=>{
+      const done=(f,x)=>{ clearTimeout(tm); v.removeEventListener(ev,ok); v.removeEventListener('error',bad); f(x); };
+      const ok=()=>done(res), bad=()=>done(rej,new Error('This browser can’t play that video. Try an MP4 (H.264).'));
+      const tm=setTimeout(()=>done(rej,new Error('Timed out reading the video.')),TIMEOUT);
+      v.addEventListener(ev,ok); v.addEventListener('error',bad); act();
+    });
+  }
+  const seek=(v,t)=>once(v,'seeked',()=>{ v.currentTime=t; });
+
+  async function accumulate(rec,o,alive,progress){
+    const url=URL.createObjectURL(rec.file), v=document.createElement('video');
+    v.muted=true; v.playsInline=true; v.preload='auto';
+    try{
+      await once(v,'loadedmetadata',()=>{ v.src=url; v.load(); });
+      if(!v.videoWidth) throw new Error('This browser can’t decode that video. Try an MP4 (H.264).');
+      // iOS only decodes frames for a video that has been started once.
+      await Promise.race([Promise.resolve(v.play()).catch(()=>{}),wait(1500)]); v.pause();
+      if(!isFinite(v.duration)) await seek(v,1e7);           // recorded WebM: the length is only known at the end
+      const dur=isFinite(v.duration)?v.duration:v.currentTime;
+      if(!(dur>0)) throw new Error('That video has no length.');
+      rec.duration=dur;
+      const t0=dur*o.start/100, span=dur*o.end/100-t0;
+      const n=Math.max(1,Math.min(o.frames,Math.ceil(span*60)));
+      const k=Math.min(1,MAX_SIDE/Math.max(v.videoWidth,v.videoHeight));
+      const c=newCanvas(Math.round(v.videoWidth*k),Math.round(v.videoHeight*k)), W=c.width, H=c.height;
+      const x=c.getContext('2d',{willReadFrequently:true});
+      const sum=new Float32Array(W*H*3), max=new Uint8Array(W*H*3);
+      for(let f=0;f<n;f++){
+        await seek(v,t0+span*(f+0.5)/n);
+        if(!alive()) return null;
+        x.drawImage(v,0,0,W,H);
+        const d=x.getImageData(0,0,W,H).data;
+        for(let i=0,j=0;j<sum.length;i+=4,j+=3){
+          const a=d[i], b=d[i+1], e=d[i+2];
+          sum[j]+=TO_LIN[a]; sum[j+1]+=TO_LIN[b]; sum[j+2]+=TO_LIN[e];
+          if(a>max[j]) max[j]=a; if(b>max[j+1]) max[j+1]=b; if(e>max[j+2]) max[j+2]=e;
+        }
+        progress((f+1)/n);
+      }
+      return {W,H,n,sum,max};
+    } finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); }
+  }
+  // One job per video: same settings share it, new settings cancel and replace it.
+  function light(rec,o,progress){
+    const key=[o.start,o.end,o.frames].join('|');
+    if(rec.job && rec.job.key===key) return rec.job.promise;
+    const prev=rec.job, job={key}, alive=()=>rec.job===job;
+    rec.job=job;
+    job.promise=(async()=>{
+      if(prev){ await prev.promise.catch(()=>{}); await wait(200); }   // let a slider settle
+      if(!alive()) return null;
+      try{ progress(0); return await accumulate(rec,o,alive,progress); }
+      catch(e){ if(!alive()) return null; rec.job=null; throw e; }
+      finally{ if(alive()||!rec.job) progress(null); }
+    })();
+    return job.promise;
+  }
+  function develop(acc,p){
+    const {W,H,n,sum,max}=acc, id=new ImageData(W,H), d=id.data;
+    const w=p.mode==='trails'?1:p.mode==='mix'?(+p.weight)/100:0, gain=Math.pow(2,+p.ev)*65535, ka=(1-w)*gain/n, kb=w*gain;
+    for(let i=0,j=0;j<sum.length;i+=4,j+=3){
+      for(let q=0;q<3;q++){ const l=sum[j+q]*ka+TO_LIN[max[j+q]]*kb; d[i+q]=TO_SRGB[l>=65535?65535:(l+0.5)|0]; }
+      d[i+3]=255;
+    }
+    return dataToCanvas(id);
+  }
+  return {light,develop};
+})();
+let videoSeq=0;
+function makeVideoRec(file,name){ return { file, name, id:'vid'+(++videoSeq), job:null, duration:0, progress:null }; }
+function videoLabel(node){
+  const r=node.video; if(!r) return node._missing?'Re-upload '+node._missing:'No video yet';
+  if(r.progress!=null) return 'Reading video… '+Math.round(r.progress*100)+'%';
+  return r.name+(r.duration?' · '+r.duration.toFixed(1)+' s':'');
+}
+function showVideoLabel(node){ const f=node.el&&node.el.querySelector('.fname'); if(f) f.textContent=videoLabel(node); }
+
 const NODE_TYPES={
+  longexp:{
+    title:'Long Exposure', icon:'🌠', inputs:[], video:true, async:true,
+    params:[
+      {key:'mode',label:'Mode',type:'select',default:'average',options:[
+        {value:'average',label:'Average (silky water, crowds vanish)'},{value:'trails',label:'Light trails (night traffic, stars)'},{value:'mix',label:'Mix of both'}]},
+      {key:'weight',label:'Trail strength',type:'range',min:0,max:100,step:5,default:60,suffix:'%',showIf:p=>p.mode==='mix'},
+      {key:'ev',label:'Exposure',type:'range',min:-3,max:3,step:0.1,default:0,suffix:' EV',dp:1},
+      {heading:'Video'},
+      {key:'start',label:'Start',type:'range',min:0,max:100,step:1,default:0,suffix:'%'},
+      {key:'end',label:'End',type:'range',min:0,max:100,step:1,default:100,suffix:'%'},
+      {key:'frames',label:'Frames',type:'range',min:10,max:300,step:10,default:90},
+      {type:'note',label:'Merges a video into one long-exposure photo. Best from a tripod. If trails look dotted, use more frames or a shorter range.'},
+    ],
+    async process(_,params,node){
+      const rec=node.video; if(!rec) return null;
+      const p=Object.assign({},params);
+      if(+p.end<=+p.start) throw new Error('End must be after Start.');
+      const acc=await LongExpFx.light(rec,{start:+p.start,end:+p.end,frames:+p.frames},v=>{
+        rec.progress=v; Object.values(NODES).forEach(n=>{ if(n.video===rec) showVideoLabel(n); }); });
+      return acc && node.video===rec ? LongExpFx.develop(acc,p) : SUPERSEDED;
+    }
+  },
   source:{
     title:'Image', icon:'🖼️', inputs:[], source:true,
     params:[
@@ -2578,7 +2693,7 @@ const NODE_TYPES={
 };
 
 // Order the palette buttons.
-const PALETTE=['source','crop','fgbg','chroma','homography','tiletilt','wave','fill','weave','collage','palette','ascii','mosaic','grid','primitive','invert','pixelate','blur','vampire','boxes','channel','slideshow'];
+const PALETTE=['source','longexp','crop','fgbg','chroma','homography','tiletilt','wave','fill','weave','collage','palette','ascii','mosaic','grid','primitive','invert','pixelate','blur','vampire','boxes','channel','slideshow'];
 
 /* ================================================================== */
 /*  Graph state                                                        */
@@ -2590,6 +2705,7 @@ let zTop=10;             // running z-index for bring-to-front (no DOM re-parent
 let view={x:60,y:20,scale:1};
 let evalGen=0;
 let evalScheduled=false;
+let staleSeq=0;
 
 const stage=document.getElementById('stage');
 const world=document.getElementById('world');
@@ -2622,6 +2738,7 @@ function duplicateNode(id){
   const copy=addNode(n.type, n.x+30, n.y+30);
   copy.params=JSON.parse(JSON.stringify(n.params));          // copy all settings
   if(n.type==='source' && n.image){ copy.image=cloneCanvas(n.image); copy.imageName=n.imageName; copy._imgId='dup'+(++nodeSeq); }
+  if(n.video){ copy.video=makeVideoRec(n.video.file,n.video.name); copy.video.duration=n.video.duration; showVideoLabel(copy); }
   const c=copy.el.querySelector('.params'); if(c) buildParams(copy,c);   // reflect copied values
   if(NODE_TYPES[copy.type].dynamicInputs) rebuildInputs(copy);           // match copied input count
   if(copy.type==='source'){ const fn=copy.el.querySelector('.fname'); if(fn) fn.textContent=copy.image?(copy.imageName||'image'):'Using a sample image'; }
@@ -2689,7 +2806,7 @@ function snapshotGraph(){
   return { sel:selectedId, nodes:Object.values(NODES).map(n=>({
     id:n.id, type:n.type, x:n.x, y:n.y,
     params:JSON.parse(JSON.stringify(n.params)), inputs:n.inputs.slice(),
-    image:n.image||null, imageName:n.imageName, _imgId:n._imgId })) };
+    image:n.image||null, imageName:n.imageName, _imgId:n._imgId, video:n.video, _missing:n._missing })) };
 }
 function restoreGraph(snap){
   if(armed) clearArmed(); closeDropdown();
@@ -2698,7 +2815,7 @@ function restoreGraph(snap){
   snap.nodes.forEach(s=>{
     const n={ id:s.id, type:s.type, x:s.x, y:s.y,
       params:JSON.parse(JSON.stringify(s.params)), inputs:s.inputs.slice(),
-      el:null, thumb:null, _out:null, error:null, image:s.image||null, imageName:s.imageName, _imgId:s._imgId };
+      el:null, thumb:null, _out:null, error:null, image:s.image||null, imageName:s.imageName, _imgId:s._imgId, video:s.video, _missing:s._missing };
     NODES[n.id]=n; renderNode(n);
     if(n.type==='source'){ const fn=n.el.querySelector('.fname'); if(fn) fn.textContent=(n._imgId==='sample'||!n.image)?'Using a sample image':(n.imageName||'image'); }
   });
@@ -2784,6 +2901,21 @@ function renderNode(node){
         scheduleEval();
       }
       catch(err){ toast('Could not load that image.'); }
+    });
+    label.addEventListener('pointerdown',e=>e.stopPropagation());
+    body.appendChild(label); body.appendChild(fname);
+  }
+
+  if(t.video){
+    const label=document.createElement('label'); label.className='filebtn'; label.textContent='Upload video…';
+    const fi=document.createElement('input'); fi.type='file'; fi.accept='video/*'; fi.hidden=true;
+    label.appendChild(fi);
+    const fname=document.createElement('div'); fname.className='fname'; fname.textContent=videoLabel(node);
+    fi.addEventListener('change',e=>{
+      const f=e.target.files[0]; if(!f) return;
+      pushUndo();
+      node.video=makeVideoRec(f,f.name||'video'); node._out=null;
+      showVideoLabel(node); refreshPreview(); scheduleEval();
     });
     label.addEventListener('pointerdown',e=>e.stopPropagation());
     body.appendChild(label); body.appendChild(fname);
@@ -3123,7 +3255,7 @@ function drawWires(){
 /*  Evaluation engine (DAG, async, cached by signature)               */
 /* ------------------------------------------------------------------ */
 function nodeSignature(node,inputSigs){
-  const base=node.type==='source'?(node._imgId||'none'):'';
+  const base=node.type==='source'?(node._imgId||'none'):(node.video?node.video.id:'');
   return node.type+'|'+base+'|'+JSON.stringify(node.params)+'|'+inputSigs.join(',');
 }
 function scheduleEval(){
@@ -3146,6 +3278,7 @@ async function runGraph(){
       let out=null; node.error=null;
       try{ out=await t.process(inputCanvases,node.params,node); }
       catch(e){ node.error=String((e&&e.message)||e); }
+      if(out===SUPERSEDED) return {canvas:node._out,sig:'stale'+(++staleSeq)};   // a newer run will deliver
       node._out=out; node._sig=sig;
       if(myGen===evalGen) paintNode(node);
       return {canvas:out,sig};
@@ -3185,7 +3318,7 @@ function refreshPreview(){
   const out=node._out;
   if(!out){
     pvRes.textContent='—'; pvDownload.disabled=true; pvHint.hidden=false;
-    pvHint.textContent=node.error?'This block errored.':(node.type==='source'?'No image loaded.':'Connect an image into this block.');
+    pvHint.textContent=node.error?'This block errored.':(node.type==='source'?'No image loaded.':t.video?(node.video?'Reading the video…':'Upload a video into this block.'):'Connect an image into this block.');
     ctx.clearRect(0,0,pvCanvas.width,pvCanvas.height); return;
   }
   pvHint.hidden=true; pvRes.textContent=out.width+'×'+out.height; pvDownload.disabled=false;
@@ -3445,7 +3578,9 @@ function serializeGraph(){
       params:{...n.params},
       inputs:n.inputs.slice(),                          // source-node ids per input port
       source: n.type==='source' ? { name:n.imageName||'sample', sample:n._imgId==='sample',
-        width:n.image?n.image.width:null, height:n.image?n.image.height:null } : undefined
+        width:n.image?n.image.width:null, height:n.image?n.image.height:null } :
+        n.video ? { name:n.video.name, video:true, mime:n.video.file.type } :
+        n._missing ? { name:n._missing, video:true } : undefined
     }))
   };
 }
@@ -3474,6 +3609,8 @@ const safe=s=>String(s||'').replace(/[^\w.-]+/g,'_').slice(0,60)||'x';
 function projectName(){
   const sources=Object.values(NODES).filter(n=>n.type==='source');
   const named=sources.find(n=>n.imageName && n._imgId!=='sample' && n.image);
+  const vid=Object.values(NODES).find(n=>n.video);
+  if(!named && vid) return safe(vid.video.name.replace(/\.[^.]+$/,''));
   return named ? safe(named.imageName) : 'avayn0p-project';
 }
 
@@ -3492,6 +3629,13 @@ document.getElementById('exportZip').addEventListener('click',async ()=>{
         if(nodeById[n.id] && nodeById[n.id].source) nodeById[n.id].source.file=f;
         files.push({name:f, bytes:canvasToPngBytes(n.image)}); }
     });
+    let skipped=0;
+    for(const n of Object.values(NODES)){                // videos too, unless they'd make the ZIP unwieldy
+      if(!n.video) continue;
+      if(n.video.file.size>100*1024*1024){ skipped++; continue; }
+      const f='sources/'+n.id+'_'+safe(n.video.name); nodeById[n.id].source.file=f;
+      files.push({name:f, bytes:new Uint8Array(await n.video.file.arrayBuffer())});
+    }
     files.push({name:'project.json', bytes:enc.encode(JSON.stringify(g,null,2))});
     Object.values(NODES).forEach(n=>{                    // results (watermarked, like a normal save)
       if(n._out){ const f='results/'+safe(NODE_TYPES[n.type].title)+'_'+n.id+'.png'; files.push({name:f, bytes:canvasToPngBytes(watermarked(n._out))}); }
@@ -3499,11 +3643,11 @@ document.getElementById('exportZip').addEventListener('click',async ()=>{
     files.push({name:'README.txt', bytes:enc.encode(
       'avayn0p project export\n\n'+
       'project.json  the graph: blocks, parameters and connections\n'+
-      'sources/      your original image(s)\n'+
+      'sources/      your original image(s) and video(s) up to 100 MB\n'+
       'results/      each block\'s rendered output (watermarked)\n\n'+
       'Made with avayn0p — https://elivasquezhdz.github.io/anagnor-images/\n')});
     saveBlob(makeZip(files),projectName()+'.zip');
-    toast('ZIP downloaded ('+files.length+' files).');
+    toast('ZIP downloaded ('+files.length+' files).'+(skipped?' Videos over 100 MB were left out.':''));
   }catch(e){ toast('ZIP failed: '+((e&&e.message)||e)); }
   finally{ btn.disabled=false; btn.textContent=label; }
 });
@@ -3551,6 +3695,13 @@ async function loadProject(data, sources){
       } else if(nd.source && nd.source.sample){ n.image=makeSampleImage(); n._imgId='sample'; n.imageName='sample'; if(fn) fn.textContent='Using a sample image'; }
       else { n.image=null; if(fn) fn.textContent='Re-upload '+((nd.source&&nd.source.name)||'image'); }
     }
+  }
+  for(const nd of data.nodes){
+    const n=NODES[idMap[nd.id]]; if(!n || !NODE_TYPES[n.type].video || !nd.source) continue;
+    const bytes=sources && nd.source.file && sources.get(nd.source.file);
+    if(bytes) n.video=makeVideoRec(new Blob([bytes],{type:nd.source.mime||''}),nd.source.name||'video');
+    else n._missing=nd.source.name||'video';
+    showVideoLabel(n);
   }
   for(const nd of data.nodes){ const nid=idMap[nd.id]; if(!nid) continue; const n=NODES[nid];
     (nd.inputs||[]).forEach((src,idx)=>{ if(src!=null && idMap[src] && idx<n.inputs.length) n.inputs[idx]=idMap[src]; }); }
