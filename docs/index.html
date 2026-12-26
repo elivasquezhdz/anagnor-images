@@ -361,7 +361,8 @@
     on a computer you can also just drag between the dots. <b>Tap a block</b> to see its result in the
     right-side preview (download it there). Its controls stay visible on the box. <b>To disconnect:</b>
     tap a block's connected <b>left</b> dot (on a computer you can also tap the wire). Drag the empty canvas to
-    pan, pinch or scroll to zoom. Use <b>⇄</b> to replace a block
+    pan, pinch or scroll to zoom. An <b>Image</b> block's left dot takes a
+    <b>mask</b> that cuts the picture out — it can even come from that same image, through a Mask Selector. Use <b>⇄</b> to replace a block
     with another (its connections are kept), <b>⧉</b> to duplicate it, and
     <b>⬇ JSON / ⬇ ZIP</b> up top to export your project.
     <br><span style="color:var(--muted)">The <b>🔺 Primitive</b> block is a JavaScript port of
@@ -1979,6 +1980,16 @@ function maskApply(primary, processed, maskCanvas, side){
   const r=newCanvas(W,H), rx=r.getContext('2d'); rx.drawImage(primary,0,0,W,H); rx.drawImage(eff,0,0);
   return r;
 }
+/* Cut an image out with a mask: the chosen side stays, the rest becomes
+   transparent or a flat colour. No mask connected → the image as-is. */
+function maskCutout(src, maskCanvas, side, fill){
+  if(!src || !maskCanvas) return src;
+  const cut=maskApply(newCanvas(src.width,src.height), src, maskCanvas, side);
+  if(fill!=='black' && fill!=='white') return cut;
+  const c=newCanvas(src.width,src.height), x=c.getContext('2d');
+  x.fillStyle=fill; x.fillRect(0,0,c.width,c.height); x.drawImage(cut,0,0);
+  return c;
+}
 const MASK_PARAM={key:'maskSide',label:'Apply to (needs Mask)',type:'select',
   options:[{value:'foreground',label:'Foreground (mask)'},{value:'background',label:'Background'}],default:'foreground'};
 function blurCanvas(src,px){                       // Gaussian blur with edge-replicated padding (no dark rim)
@@ -2355,12 +2366,15 @@ const NODE_TYPES={
     }
   },
   source:{
-    title:'Image', icon:'🖼️', inputs:[], source:true,
+    title:'Image', icon:'🖼️', inputs:['Mask'], maskPort:0, source:true,
     params:[
       {key:'rotate',label:'Rotate',type:'select',options:[
         {value:'0',label:'0°'},{value:'90',label:'90° ↻'},{value:'180',label:'180°'},{value:'270',label:'270° ↺'}],default:'0'},
+      Object.assign({},MASK_PARAM,{label:'Keep (needs Mask)'}),
+      {key:'maskFill',label:'Outside the mask',type:'select',options:[
+        {value:'transparent',label:'Transparent'},{value:'black',label:'Black'},{value:'white',label:'White'}],default:'transparent'},
     ],
-    process(_,p,node){ return node.image?transformSource(node.image,p):null; }
+    process(inputs,p,node){ return node.image?maskCutout(transformSource(node.image,p),inputs[0],p.maskSide,p.maskFill):null; }
   },
   crop:{
     title:'Crop & Straighten', icon:'📐', inputs:['Image','Mask'], maskPort:1,
@@ -2779,6 +2793,8 @@ function replaceNode(id,type){
   if(oldT.maskPort!=null && newT.maskPort!=null) n.inputs[newT.maskPort]=live(old.inputs[oldT.maskPort]);
   // Outgoing: everything the old block fed is now fed by the new one.
   Object.values(NODES).forEach(dst=>{ dst.inputs=dst.inputs.map(s=> s===id?n.id:s); });
+  // An Image block may be masked by its own picture; other blocks can't loop.
+  n.inputs=n.inputs.map(s=> s!=null && createsCycle(s,n.id) ? null : s);
   const had=old.inputs.filter(s=>live(s)!=null).length, kept=n.inputs.filter(s=>s!=null).length;
   if(old.el) old.el.remove();
   delete NODES[id];
@@ -2934,7 +2950,7 @@ function renderNode(node){
   const nIn=inputCountOf(node);
   for(let i=0;i<nIn;i++){
     const port=document.createElement('div'); port.className='port in'; port.dataset.id=node.id; port.dataset.idx=i; port.dataset.kind='in';
-    if(nIn>1){ const pl=document.createElement('span'); pl.className='plabel'; pl.textContent=inputLabelOf(node,i); port.appendChild(pl); }
+    if(nIn>1||t.maskPort===i){ const pl=document.createElement('span'); pl.className='plabel'; pl.textContent=inputLabelOf(node,i); port.appendChild(pl); }
     el.appendChild(port);
   }
   // Every node except the pure sink (Preview) has a single output port.
@@ -3217,10 +3233,21 @@ function connect(srcId,dstId,idx){
   drawWires(); scheduleEval();
 }
 // Would connecting src->dst create a cycle? (dst must not be an ancestor of src.)
+// Loops through an Image block's Mask port are fine: whatever the mask is made
+// from gets the unmasked picture (see feedsOwnMask), so nothing waits on itself.
 function createsCycle(srcId,dstId){
+  if(NODES[dstId] && NODES[dstId].type==='source') return srcId===dstId;
   const seen=new Set(); const stack=[srcId];
   while(stack.length){ const id=stack.pop(); if(id===dstId) return true; if(seen.has(id))continue; seen.add(id);
-    const n=NODES[id]; if(n) n.inputs.forEach(s=>{ if(s!=null) stack.push(s); }); }
+    const n=NODES[id]; if(n && n.type!=='source') n.inputs.forEach(s=>{ if(s!=null) stack.push(s); }); }
+  return false;
+}
+// Is block `id` part of the chain that makes Image block `srcId`'s mask?
+function feedsOwnMask(id,srcId){
+  const src=NODES[srcId]; if(!src || src.type!=='source') return false;
+  const seen=new Set(), stack=src.inputs.slice();
+  while(stack.length){ const k=stack.pop(); if(k==null||seen.has(k)) continue; if(k===id) return true; seen.add(k);
+    const n=NODES[k]; if(n) stack.push(...n.inputs); }
   return false;
 }
 
@@ -3265,12 +3292,17 @@ function scheduleEval(){
 async function runGraph(){
   const myGen=++evalGen;
   const promises=new Map();     // id -> Promise<{canvas,sig}>
+  function unmasked(src){       // an Image block's picture before its mask
+    const sig='unmasked|'+(src._imgId||'none')+'|'+src.params.rotate;
+    if(!src._raw || src._raw.sig!==sig) src._raw={ sig, canvas:src.image?transformSource(src.image,src.params):null };
+    return Promise.resolve(src._raw);
+  }
   function evalNode(id){
     if(promises.has(id)) return promises.get(id);
     const node=NODES[id];
     const p=(async()=>{
       const t=NODE_TYPES[node.type];
-      const inResults=await Promise.all(node.inputs.map(s=> s!=null&&NODES[s]?evalNode(s):Promise.resolve(null)));
+      const inResults=await Promise.all(node.inputs.map(s=> s==null||!NODES[s]?Promise.resolve(null):feedsOwnMask(id,s)?unmasked(NODES[s]):evalNode(s)));
       const inputCanvases=inResults.map(r=>r?r.canvas:null);
       const inputSigs=inResults.map(r=>r?r.sig:'0');
       const sig=nodeSignature(node,inputSigs);
