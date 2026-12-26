@@ -1911,22 +1911,31 @@ const ChannelFx=(function(){
   const COLORS=[[1,0,0],[0,1,0],[0,0,1],[0,1,1],[1,1,0],[1,0,1]]; // R G B C Y M
   const NAMES=['Red','Green','Blue','Cyan','Yellow','Magenta'];
   const CSS=['#ff5b5b','#5bff5b','#6e8bff','#37d5d5','#e6e64b','#ff6bff'];
-  function merge(inputs,strengths,fit){
+  // mode 'channels': each input gives its own real channels (R → red, C → green + blue…),
+  //   so the same photo in R, G and B comes back unchanged.
+  // mode 'tint': each input is turned grey, tinted with its colour, and added as light.
+  function merge(inputs,strengths,fit,mode){
     const present=inputs.map((c,i)=>({c,i})).filter(o=>o.c);
     if(!present.length) return null;
     let W,H;
     if(fit==='min'){ W=Math.min(...present.map(o=>o.c.width)); H=Math.min(...present.map(o=>o.c.height)); }
     else { W=present[0].c.width; H=present[0].c.height; }
     W=Math.max(1,W|0); H=Math.max(1,H|0);
+    const real=mode!=='tint', sum=[0,0,0];
     const acc=new Float32Array(W*H*3), tmp=newCanvas(W,H), tctx=tmp.getContext('2d');
     for(const {c,i} of present){
       tctx.clearRect(0,0,W,H); tctx.drawImage(c,0,0,W,H);
       const d=tctx.getImageData(0,0,W,H).data, w=(strengths[i]||0)/100;
       const cr=COLORS[i][0]*w, cg=COLORS[i][1]*w, cb=COLORS[i][2]*w;
+      if(real){ sum[0]+=cr; sum[1]+=cg; sum[2]+=cb;
+        for(let q=0,p=0;q<acc.length;q+=3,p+=4){ acc[q]+=d[p]*cr; acc[q+1]+=d[p+1]*cg; acc[q+2]+=d[p+2]*cb; }
+        continue; }
       for(let k=0,p=0;k<W*H;k++,p+=4){ const g=0.2126*d[p]+0.7152*d[p+1]+0.0722*d[p+2], q=k*3; acc[q]+=g*cr; acc[q+1]+=g*cg; acc[q+2]+=g*cb; }
     }
+    // Several inputs sharing a channel are averaged instead of blowing out.
+    const n=sum.map(v=>1/Math.max(1,v));
     const id=new ImageData(W,H), od=id.data;
-    for(let k=0,p=0;k<W*H;k++,p+=4){ const q=k*3; od[p]=acc[q]; od[p+1]=acc[q+1]; od[p+2]=acc[q+2]; od[p+3]=255; }
+    for(let k=0,p=0;k<W*H;k++,p+=4){ const q=k*3; od[p]=acc[q]*n[0]; od[p+1]=acc[q+1]*n[1]; od[p+2]=acc[q+2]*n[2]; od[p+3]=255; }
     return dataToCanvas(id);
   }
   return {merge, COLORS, NAMES, CSS};
@@ -2775,17 +2784,23 @@ const NODE_TYPES={
     process(inputs,p){ return BoxesFx.run(inputs.filter(Boolean),p); }
   },
   channel:{
-    title:'Channel Merge', icon:'🎛️', inputs:['1','2','3','4','5','6'],
+    title:'Channel Merge', icon:'🎛️', inputs:['R','G','B','C','Y','M'],
     params:[
-      {key:'s1',label:'Red strength',type:'range',min:0,max:100,step:1,default:30,suffix:'%'},
-      {key:'s2',label:'Green strength',type:'range',min:0,max:100,step:1,default:30,suffix:'%'},
-      {key:'s3',label:'Blue strength',type:'range',min:0,max:100,step:1,default:30,suffix:'%'},
-      {key:'s4',label:'Cyan strength',type:'range',min:0,max:100,step:1,default:30,suffix:'%'},
-      {key:'s5',label:'Yellow strength',type:'range',min:0,max:100,step:1,default:30,suffix:'%'},
-      {key:'s6',label:'Magenta strength',type:'range',min:0,max:100,step:1,default:30,suffix:'%'},
+      {key:'mode',label:'Mode',type:'select',default:'channels',options:[
+        {value:'channels',label:'Real channels'},{value:'tint',label:'Tint (grey × colour)'}],
+        onPick:node=>{ const p=node.params, tint=p.mode==='tint', ks=['s1','s2','s3','s4','s5','s6'];   // each mode has its own starting strength
+          if(ks.every(k=>+p[k]===(tint?100:30))) ks.forEach(k=>{ p[k]=tint?30:100; }); }},
+      {type:'note',label:'Takes the red of photo R, the green of photo G and the blue of photo B: the same photo in all three gives the original. C = green + blue, Y = red + green, M = red + blue.',showIf:p=>p.mode!=='tint'},
+      {type:'note',label:'Turns each photo grey, tints it with its colour and adds them up like lights.',showIf:p=>p.mode==='tint'},
+      {key:'s1',label:'Red strength',type:'range',min:0,max:100,step:1,default:100,suffix:'%'},
+      {key:'s2',label:'Green strength',type:'range',min:0,max:100,step:1,default:100,suffix:'%'},
+      {key:'s3',label:'Blue strength',type:'range',min:0,max:100,step:1,default:100,suffix:'%'},
+      {key:'s4',label:'Cyan strength',type:'range',min:0,max:100,step:1,default:100,suffix:'%'},
+      {key:'s5',label:'Yellow strength',type:'range',min:0,max:100,step:1,default:100,suffix:'%'},
+      {key:'s6',label:'Magenta strength',type:'range',min:0,max:100,step:1,default:100,suffix:'%'},
       {key:'fit',label:'Size fit',type:'select',options:[{value:'first',label:'First image'},{value:'min',label:'Common minimum'}],default:'first'},
     ],
-    process(inputs,p){ return ChannelFx.merge(inputs,[+p.s1,+p.s2,+p.s3,+p.s4,+p.s5,+p.s6],p.fit); }
+    process(inputs,p){ return ChannelFx.merge(inputs,[+p.s1,+p.s2,+p.s3,+p.s4,+p.s5,+p.s6],p.fit,p.mode); }
   },
 };
 
@@ -3799,6 +3814,7 @@ async function loadProject(data, sources){
     if(!nd || !NODE_TYPES[nd.type]) continue;            // skip unknown / removed types
     const n=addNode(nd.type, +nd.x||0, +nd.y||0); idMap[nd.id]=n.id;
     if(nd.params) n.params=Object.assign({}, n.params, nd.params);
+    if(nd.type==='channel' && nd.params && !nd.params.mode) n.params.mode='tint';   // saved before "Real channels" existed
     const c=n.el.querySelector('.params'); if(c) buildParams(n,c);
     if(NODE_TYPES[nd.type].dynamicInputs) rebuildInputs(n);   // resize ports to the saved count before wiring inputs
     if(nd.type==='source'){

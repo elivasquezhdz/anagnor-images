@@ -41,7 +41,7 @@ node-graph editor around them is new.
 | 🎬 **Poster Mosaic** | 1 | Photomosaic: rebuilds the image from 2,400 IMDb movie posters ([Kaggle dataset](https://www.kaggle.com/datasets/neha1703/movie-genre-from-its-poster)). Each cell gets the poster whose 2×3 colour layout (Lab) matches best, with a no-repeat radius and optional colour blend. High-res output — up to ~12000 px wide. |
 | 📚 **Layers** | 2–5 | Stacks images like a photo editor: blend mode, opacity, size and position per layer, plus *Clip to the layer below* (a clipping mask). Defaults give a double exposure: cut-out portrait in port 1, landscape in port 2. |
 | 🧩 **Boxes** | 2–5 | Splits each image into an `N×N` grid and interleaves the cells between images. |
-| 🎛️ **Channel Merge** | 1–6 | Tints each input by luminance into a colour layer (R/G/B/C/Y/M) and adds them (additive light). |
+| 🎛️ **Channel Merge** | 1–6 | **Real channels**: takes the red, green and blue channels from different images (C/Y/M inputs give two channels each). **Tint**: tints each input by luminance into a colour layer (R/G/B/C/Y/M) and adds them (additive light). |
 | 👁️ **Preview** | 1 | A larger preview + download for the end of a pipeline. |
 
 > **Note:** the *Foreground / Background* block was called *Person / Background* in
