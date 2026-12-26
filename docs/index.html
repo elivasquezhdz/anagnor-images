@@ -1424,6 +1424,54 @@ const WeaveFx=(function(){
 })();
 
 /* ================================================================== */
+/*  Layers — stack images with blend modes, like a photo editor.       */
+/*  Layer 1 is the bottom and sets the frame size. A layer "clipped to */
+/*  the layer below" only shows inside that layer's shape; several in  */
+/*  a row share the same shape.                                        */
+/* ================================================================== */
+const LayersFx=(function(){
+  const MAX=5;
+  const MODES=[{value:'screen',label:'Screen (double exposure)'},{value:'source-over',label:'Normal'},
+    {value:'multiply',label:'Multiply'},{value:'overlay',label:'Overlay'},{value:'lighten',label:'Lighten'},
+    {value:'darken',label:'Darken'},{value:'soft-light',label:'Soft Light'}];
+  const mode=v=>MODES.some(m=>m.value===v)?v:'source-over';
+  // One layer placed in the frame: scaled to cover it, then resized and moved.
+  function place(img,W,H,L){
+    const c=newCanvas(W,H), x=c.getContext('2d');
+    const k=Math.max(W/img.width,H/img.height)*L.scale/100, w=img.width*k, h=img.height*k;
+    x.imageSmoothingQuality='high';
+    x.drawImage(img,(W-w)/2+L.x/100*W,(H-h)/2+L.y/100*H,w,h);
+    return c;
+  }
+  function draw(dst,src,op,alpha){
+    const x=dst.getContext('2d'); x.globalCompositeOperation=op; x.globalAlpha=alpha;
+    x.drawImage(src,0,0); x.globalCompositeOperation='source-over'; x.globalAlpha=1;
+  }
+  function render(inputs,p){
+    const layers=[];
+    inputs.forEach((img,i)=>{ if(!img) return; const k='l'+(i+1);
+      layers.push({img, mode:mode(p[k+'mode']), clip:!!p[k+'clip'], alpha:Math.max(0,Math.min(1,+p[k+'op']/100)),
+        scale:+p[k+'scale'], x:+p[k+'x'], y:+p[k+'y']}); });
+    if(!layers.length) return null;
+    const W=layers[0].img.width, H=layers[0].img.height, out=newCanvas(W,H);
+    if(p.bg==='white'||p.bg==='black'){ const x=out.getContext('2d'); x.fillStyle=p.bg; x.fillRect(0,0,W,H); }
+    for(let i=0;i<layers.length;){
+      const base=layers[i], shape=place(base.img,W,H,base);
+      let group=shape, j=i+1;
+      for(;j<layers.length && layers[j].clip;j++){
+        if(group===shape) group=cloneCanvas(shape);
+        draw(group,place(layers[j].img,W,H,layers[j]),layers[j].mode,layers[j].alpha);
+      }
+      if(group!==shape) draw(group,shape,'destination-in',1);      // trim the clipped layers to the shape
+      draw(out,group,i===0?'source-over':base.mode,base.alpha);
+      i=j;
+    }
+    return out;
+  }
+  return { render, MODES, MAX };
+})();
+
+/* ================================================================== */
 /*  Photo grid collage (N images arranged in a grid)                   */
 /* ================================================================== */
 const GridFx=(function(){
@@ -2342,6 +2390,34 @@ function videoLabel(node){
 }
 function showVideoLabel(node){ const f=node.el&&node.el.querySelector('.fname'); if(f) f.textContent=videoLabel(node); }
 
+/* ---- Layers controls: one layer's settings shown at a time ("Layer to edit").
+   Each keeps its own keys (l1op, l2mode …), so every layer is animatable. ---- */
+function layersParams(){
+  const ids=Array.from({length:LayersFx.MAX},(_,i)=>i+1);
+  const out=[
+    {key:'count',label:'Layers',type:'select',default:'2',options:ids.slice(1).map(n=>({value:String(n),label:String(n)})),
+      onPick:node=>{ node.params.edit=node.params.count; }},
+    {key:'bg',label:'Background',type:'select',default:'white',options:[
+      {value:'white',label:'White'},{value:'black',label:'Black'},{value:'transparent',label:'Transparent'}]},
+    {type:'note',label:'Port 1 is the bottom layer and sets the size. For a double exposure: a cut-out portrait (Image + Mask Selector) in 1, a landscape in 2.'},
+    {key:'edit',label:'Layer to edit',type:'select',default:'2',options:ids.map(n=>({value:String(n),label:n===1?'1 (bottom)':String(n)})),
+      onPick:node=>{ if(+node.params.edit>+node.params.count){ node.params.count=node.params.edit; rebuildInputs(node); } }},   // picking a layer past the last one adds it
+  ];
+  ids.forEach(n=>{
+    const k='l'+n, vis=p=>+p.edit===n, on=p=>n<=+p.count, slider=o=>out.push(Object.assign({type:'range',step:1,suffix:'%',
+      showIf:vis,animIf:on,animLabel:'Layer '+n+' · '+o.label},o,{key:k+o.key}));
+    if(n>1){
+      out.push({key:k+'mode',label:'Blend mode',type:'select',default:'screen',options:LayersFx.MODES,showIf:vis});
+      out.push({key:k+'clip',label:'Clip to the layer below',type:'toggle',default:true,showIf:vis});
+    }
+    slider({key:'op',label:'Opacity',min:0,max:100,default:100});
+    slider({key:'scale',label:'Size',min:10,max:300,default:100});
+    slider({key:'x',label:'Move X',min:-100,max:100,default:0});
+    slider({key:'y',label:'Move Y',min:-100,max:100,default:0});
+  });
+  return out;
+}
+
 const NODE_TYPES={
   longexp:{
     title:'Long Exposure', icon:'🌠', inputs:[], video:true, async:true,
@@ -2679,6 +2755,12 @@ const NODE_TYPES={
     ],
     process(inputs,p){ const src=inputs[0]; if(!src) return null; return FgBgFx.mask(src,p); }
   },
+  layers:{
+    title:'Layers', icon:'📚',
+    inputs:Array.from({length:LayersFx.MAX},(_,i)=>String(i+1)), dynamicInputs:'count', maxInputs:LayersFx.MAX,
+    params: layersParams(),
+    process(inputs,p){ return LayersFx.render(inputs,p); }
+  },
   boxes:{
     title:'Boxes', icon:'🧩', inputs:['1','2','3','4','5'],
     params:[
@@ -2708,7 +2790,7 @@ const NODE_TYPES={
 };
 
 // Order the palette buttons.
-const PALETTE=['source','longexp','crop','fgbg','chroma','homography','tiletilt','wave','fill','weave','collage','palette','ascii','mosaic','grid','primitive','invert','pixelate','blur','vampire','boxes','channel','slideshow'];
+const PALETTE=['source','longexp','crop','fgbg','chroma','homography','tiletilt','wave','fill','weave','collage','palette','ascii','mosaic','grid','primitive','invert','pixelate','blur','vampire','layers','boxes','channel','slideshow'];
 
 /* ================================================================== */
 /*  Graph state                                                        */
@@ -3795,7 +3877,7 @@ importFile.addEventListener('change',async e=>{
   let frames=[], seq=[], playing=false, timer=null, recording=false, busy=false, playPos=0;
   let orderStash=null;                                // Frames/FPS the user had before picking "Image positions"
 
-  const rangeParams=node=>NODE_TYPES[node.type].params.filter(p=>p.type==='range');
+  const rangeParams=node=>NODE_TYPES[node.type].params.filter(p=>p.type==='range' && (!p.animIf||p.animIf(node.params)));
   const animatable=()=>Object.values(NODES).filter(n=>rangeParams(n).length>0);
   const connectedCount=node=>node.inputs.filter(id=>id!=null&&NODES[id]).length;
   // Does nodeId's output depend on upId (same block, or upId somewhere upstream)?
