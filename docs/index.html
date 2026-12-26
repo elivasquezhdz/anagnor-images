@@ -2529,14 +2529,15 @@ const NODE_TYPES={
     process(inputs,p){ const src=inputs[0]; if(!src) return null; return PaletteFx.render(src, +p.colors|0); }
   },
   ascii:{
-    title:'ASCII Art', icon:'🔡', inputs:['Image'],
+    title:'ASCII Art', icon:'🔡', inputs:['Image','Mask'], maskPort:1,
     params:[
       {key:'detail',label:'Detail (columns)',type:'range',min:40,max:200,step:5,default:120},
       {key:'mode',label:'Mode',type:'select',options:[{value:'color',label:'Colour'},{value:'bw',label:'Black & white'}],default:'color'},
       {key:'background',label:'Background',type:'select',options:[{value:'black',label:'Black (terminal)'},{value:'white',label:'White (printed)'}],default:'black'},
       {key:'charset',label:'Characters',type:'select',options:[{value:'classic',label:'Classic .:-=+*#%@'},{value:'blocks',label:'Blocks ░▒▓█'},{value:'detailed',label:'Detailed'}],default:'classic'},
+      MASK_PARAM,
     ],
-    process(inputs,p){ const src=inputs[0]; if(!src) return null; return AsciiFx.render(src,p); }
+    process(inputs,p){ const src=inputs[0]; if(!src) return null; return maskApply(src, AsciiFx.render(src,p), inputs[1], p.maskSide); }
   },
   mosaic:{
     title:'Poster Mosaic', icon:'🎬', inputs:['Image'], async:true,
