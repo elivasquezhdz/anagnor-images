@@ -1,14 +1,20 @@
-# Builds docs/assets/mosaic/posters-N.jpg for the Poster Mosaic block.
+# Builds docs/assets/mosaic/<NAME>-N.jpg, one tile set of the Poster Mosaic block.
 # Usage: python3 tools/build_poster_atlas.py <poster_dir> [<poster_dir> ...] docs/assets/mosaic
 # Posters: Kaggle "Movie Genre from its Poster" (neha1703/movie-genre-from-its-poster):
 # the bundled SampleMoviePosters plus posters fetched from the URLs in MovieGenre.csv.
 # Keeps 2:3 posters, drops blank ones, then picks 2400 spread evenly over Lab colour bins.
+# Album covers (square): Kaggle "20k Album Covers within 20 Genres" (michaeljkerr/20k-album-covers-within-20-genres):
+#   NAME=albums TILE_W=120 TILE_H=120 JPEG_Q=85 python3 tools/build_poster_atlas.py <GAID>/* docs/assets/mosaic
+# Anime posters: image_url column of anime.csv in Kaggle "MyAnimeList Top 10,000 Anime"
+# (furkanark/myanimelist-top-10000-anime-dataset), 5500 most popular saved as <anime_id>.jpg, minus Ecchi/Erotica/Hentai and Music/PV/CM:
+#   NAME=anime JPEG_Q=85 python3 tools/build_poster_atlas.py <dir> docs/assets/mosaic
+# Env: NAME = sheet prefix (default posters), TILE_H = tile height (default 1.5 × TILE_W).
 # Tile size: TILE_W env var (default 96 → 96×144), JPEG quality: JPEG_Q (default 82; the shipped atlas was re-sliced to 20×10 sheets at 88).
 import sys,os,glob,random,json
 import numpy as np
 from PIL import Image
 src=sys.argv[1:-1]; out=sys.argv[-1]
-TW=int(os.environ.get('TILE_W','96')); TH=TW*3//2; N=2400; COLS,ROWS=20,10
+TW=int(os.environ.get('TILE_W','96')); TH=int(os.environ.get('TILE_H',TW*3//2)); NAME=os.environ.get('NAME','posters'); AR=TW/TH; N=2400; COLS,ROWS=20,10
 files=[]
 for d in src: files+=sorted(glob.glob(os.path.join(d,'*.jpg')))
 seen=set(); tiles=[]
@@ -23,9 +29,9 @@ for f in files:
     try: im=Image.open(f).convert('RGB')
     except Exception: continue
     w,h=im.size
-    if w<100 or not (0.6<w/h<0.75): continue
-    # cover-crop to 2:3
-    tw=min(w,h*2/3); th=tw*1.5; l=(w-tw)/2; t=(h-th)/2
+    if w<100 or not (0.9<w/h/AR<1.125): continue
+    # cover-crop to the tile shape
+    tw=min(w,h*AR); th=tw/AR; l=(w-tw)/2; t=(h-th)/2
     im=im.crop((round(l),round(t),round(l+tw),round(t+th))).resize((TW,TH),Image.LANCZOS)
     a=np.asarray(im,dtype=np.float32)
     if a.std()<12: continue          # blank / placeholder
@@ -46,6 +52,6 @@ per=COLS*ROWS; ns=(len(pick)+per-1)//per
 for s in range(ns):
     sh=Image.new('RGB',(COLS*TW,ROWS*TH))
     for j,im in enumerate(pick[s*per:(s+1)*per]): sh.paste(im,((j%COLS)*TW,(j//COLS)*TH))
-    sh.save(os.path.join(out,f'posters-{s}.jpg'),quality=int(os.environ.get('JPEG_Q','82')),optimize=True,progressive=False)  # baseline + small sheets: iPhone Safari fails to decode big progressive ones
-json.dump({'tileW':TW,'tileH':TH,'cols':COLS,'rows':ROWS,'sheets':ns,'count':len(pick)},open(os.path.join(out,'meta.json'),'w'))
+    sh.save(os.path.join(out,f'{NAME}-{s}.jpg'),quality=int(os.environ.get('JPEG_Q','82')),optimize=True,progressive=False)  # baseline + small sheets: iPhone Safari fails to decode big progressive ones
+json.dump({'tileW':TW,'tileH':TH,'cols':COLS,'rows':ROWS,'sheets':ns,'count':len(pick)},open(os.path.join(out,'meta.json' if NAME=='posters' else f'{NAME}.json'),'w'))
 print(ns,'sheets')

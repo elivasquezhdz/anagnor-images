@@ -1165,19 +1165,24 @@ const AsciiFx=(function(){
 })();
 
 /* ================================================================== */
-/*  Poster Mosaic: photomosaic built from IMDb movie posters           */
-/*  Tiles: 2400 posters from the Kaggle "Movie Genre from its Poster"  */
-/*  dataset, 96×144 each, packed 20×10 into 12 baseline JPEGs at      */
-/*  assets/mosaic/posters-N.jpg (loaded on first use, kept small so    */
-/*  iPhone Safari can decode them). Each tile is described by the Lab  */
-/*  colour of a 2×3 grid of sub-cells; every mosaic cell picks the     */
+/*  Poster Mosaic: photomosaic built from movie posters, album covers  */
+/*  or anime posters (see docs/CREDITS.md). Each set has 2400 tiles    */
+/*  packed 20×10 into 12 baseline JPEGs at assets/mosaic/<set>-N.jpg   */
+/*  (loaded on first use, kept small so iPhone Safari can decode       */
+/*  them). Each tile is described by the Lab colour of a small grid of */
+/*  sub-cells (2×3, or 3×3 for square tiles); every mosaic cell picks the */
 /*  nearest tile, skipping tiles already used nearby so the same       */
 /*  poster doesn't clump.                                              */
 /* ================================================================== */
 const MosaicFx=(function(){
-  const DIR='assets/mosaic/', TW=96, TH=144, COLS=20, ROWS=10, SHEETS=12, PER=COLS*ROWS;
-  const SX=2, SY=3, F=SX*SY*3;                 // sub-cells per tile → feature length
-  let lib=null, loading=null;
+  const DIR='assets/mosaic/', COLS=20, ROWS=10, SHEETS=12, PER=COLS*ROWS;
+  // Tile sets: sheet prefix, tile size, and the sub-cell grid (SX×SY) used to match colours.
+  const SETS={
+    movies:{file:'posters',TW:96, TH:144,SX:2,SY:3},
+    albums:{file:'albums', TW:120,TH:120,SX:3,SY:3},
+    anime: {file:'anime',  TW:96, TH:144,SX:2,SY:3},
+  };
+  const libs={}, loading={};
   function srgbLin(v){ v/=255; return v>0.04045?Math.pow((v+0.055)/1.055,2.4):v/12.92; }
   const LIN=new Float32Array(256); for(let i=0;i<256;i++) LIN[i]=srgbLin(i);
   function fLab(t){ return t>0.008856?Math.cbrt(t):7.787*t+16/116; }
@@ -1187,8 +1192,8 @@ const MosaicFx=(function(){
     out[o]=116*y-16; out[o+1]=500*(x-y); out[o+2]=200*(y-z);
   }
   // Lab features of a w×h RGBA buffer split into a gx×gy grid of cells, each cell SX×SY sub-cells.
-  function features(d,W,gx,gy,cw,ch,out){
-    const sw=cw/SX, sh=ch/SY;
+  function features(d,W,gx,gy,cw,ch,SX,SY,out){
+    const F=SX*SY*3, sw=cw/SX, sh=ch/SY;
     for(let cy=0;cy<gy;cy++) for(let cx=0;cx<gx;cx++){
       const base=(cy*gx+cx)*F;
       for(let sy=0;sy<SY;sy++) for(let sx=0;sx<SX;sx++){
@@ -1201,40 +1206,43 @@ const MosaicFx=(function(){
     }
   }
   function loadImg(src){ return new Promise((res,rej)=>{ const im=new Image(); im.onload=()=>res(im); im.onerror=()=>rej(new Error('could not load '+src)); im.src=src; }); }
-  function load(){
-    if(lib) return Promise.resolve(lib);
-    if(loading) return loading;
+  function load(name){
+    if(libs[name]) return Promise.resolve(libs[name]);
+    if(loading[name]) return loading[name];
+    const {file,TW,TH,SX,SY}=SETS[name], F=SX*SY*3;
     // Sheets are loaded one at a time and kept as <img> elements (not canvas copies): iPhone Safari
     // has a tight image-decode / canvas memory budget and fails on big sheets loaded all at once.
-    loading=(async()=>{
+    loading[name]=(async()=>{
       const sheets=[], feat=new Float32Array(SHEETS*PER*F), mean=new Float32Array(SHEETS*PER*3), tmp=new Float32Array(PER*F);
       const c=newCanvas(COLS*TW,ROWS*TH), x=c.getContext('2d',{willReadFrequently:true});
       for(let s=0;s<SHEETS;s++){
-        const im=await loadImg(DIR+'posters-'+s+'.jpg');
+        const im=await loadImg(DIR+file+'-'+s+'.jpg');
         x.clearRect(0,0,c.width,c.height); x.drawImage(im,0,0);
-        features(x.getImageData(0,0,c.width,c.height).data,c.width,COLS,ROWS,TW,TH,tmp); feat.set(tmp,s*PER*F);
+        features(x.getImageData(0,0,c.width,c.height).data,c.width,COLS,ROWS,TW,TH,SX,SY,tmp); feat.set(tmp,s*PER*F);
         sheets.push(im);
       }
       c.width=c.height=1;                       // release the scratch canvas memory now (matters on iOS)
       const N=SHEETS*PER;
       for(let t=0;t<N;t++){ for(let k=0;k<3;k++){ let s=0; for(let q=0;q<SX*SY;q++) s+=feat[t*F+q*3+k]; mean[t*3+k]=s/(SX*SY); } }
-      lib={sheets,feat,mean,N}; return lib;
-    })().catch(e=>{ loading=null; throw new Error('Poster tiles failed to load ('+e.message+')'); });
-    return loading;
+      if(isIOS()) for(const k in libs) delete libs[k];   // keep one tile set in memory on iOS
+      return libs[name]={sheets,feat,mean,N};
+    })().finally(()=>{ delete loading[name]; }).catch(e=>{ throw new Error('Mosaic tiles failed to load ('+e.message+')'); });
+    return loading[name];
   }
   async function render(src,p,alive){
-    const L=await load();
+    const name=SETS[p.set]?p.set:'movies', {TW,TH,SX,SY}=SETS[name], F=SX*SY*3, AR=TH/TW;
+    const L=await load(name);
     const cols=Math.max(10,Math.min(240,(+p.tiles|0)||90));
-    const rows=Math.max(1,Math.round(cols*src.height/(src.width*1.5)));     // cells keep the posters' 2:3 shape
+    const rows=Math.max(1,Math.round(cols*src.height/(src.width*AR)));      // cells keep the tiles' shape
     // Output tile width: requested size, shrunk if the canvas would exceed what browsers can hold.
     const maxArea=isIOS()?16e6:100e6, maxDim=isIOS()?8192:16384;
     let tw=Math.max(8,(+p.tileSize|0)||64);
-    while(tw>8 && (cols*tw>maxDim || rows*Math.round(tw*1.5)>maxDim || cols*tw*rows*Math.round(tw*1.5)>maxArea)) tw--;
-    const th=Math.round(tw*1.5), W=cols*tw, H=rows*th;
+    while(tw>8 && (cols*tw>maxDim || rows*Math.round(tw*AR)>maxDim || cols*tw*rows*Math.round(tw*AR)>maxArea)) tw--;
+    const th=Math.round(tw*AR), W=cols*tw, H=rows*th;
     // Target features: sample the source at SX×SY pixels per cell.
     const sc=newCanvas(cols*SX*2,rows*SY*2), sx=sc.getContext('2d'); sx.imageSmoothingEnabled=true; sx.imageSmoothingQuality='high';
     sx.drawImage(src,0,0,sc.width,sc.height);
-    const tf=new Float32Array(cols*rows*F); features(sx.getImageData(0,0,sc.width,sc.height).data,sc.width,cols,rows,SX*2,SY*2,tf);
+    const tf=new Float32Array(cols*rows*F); features(sx.getImageData(0,0,sc.width,sc.height).data,sc.width,cols,rows,SX*2,SY*2,SX,SY,tf);
     const detail=p.match!=='color', radius=Math.max(0,+p.variety|0), N=L.N, feat=L.feat, mean=L.mean;
     const pick=new Int32Array(cols*rows).fill(-1);
     // Visit cells in a shuffled order so repeats spread out evenly instead of following the raster.
@@ -2629,13 +2637,16 @@ const NODE_TYPES={
   mosaic:{
     title:'Poster Mosaic', icon:'🎬', inputs:['Image'], async:true,
     params:[
-      {type:'note',label:'Rebuilds the image out of 2,400 IMDb movie posters: each cell gets the poster whose colours match it best. Output is high-res (tiles across × poster width).'},
-      {key:'tiles',label:'Posters across',type:'range',min:20,max:240,step:5,default:90},
-      {key:'tileSize',label:'Poster width (output)',type:'range',min:16,max:144,step:4,default:64,suffix:' px'},
-      {key:'match',label:'Matching',type:'select',options:[{value:'detail',label:'Detail (2×3 colour layout)'},{value:'color',label:'Average colour'}],default:'detail'},
+      {type:'note',label:'Rebuilds the image out of 2,400 movie posters, album covers or anime posters: each cell gets the one whose colours match it best. Output is high-res (tiles across × tile width).'},
+      {key:'set',label:'Tiles',type:'select',options:[{value:'movies',label:'Movie posters'},{value:'albums',label:'Album covers'},{value:'anime',label:'Anime posters'}],default:'movies'},
+      {key:'tiles',label:'Tiles across',type:'range',min:20,max:240,step:5,default:90},
+      {key:'tileSize',label:'Tile width (output)',type:'range',min:16,max:144,step:4,default:64,suffix:' px'},
+      {key:'match',label:'Matching',type:'select',options:[{value:'detail',label:'Detail (colour layout)'},{value:'color',label:'Average colour'}],default:'detail'},
       {key:'variety',label:'No-repeat radius',type:'range',min:0,max:8,step:1,default:3,suffix:' cells'},
       {key:'blend',label:'Colour blend',type:'range',min:0,max:80,step:5,default:20,suffix:'%'},
-      {type:'note',label:'Posters: Kaggle “Movie Genre from its Poster” (IMDb)',href:'https://www.kaggle.com/datasets/neha1703/movie-genre-from-its-poster'},
+      {type:'note',label:'Movie posters: Kaggle “Movie Genre from its Poster” (IMDb)',href:'https://www.kaggle.com/datasets/neha1703/movie-genre-from-its-poster'},
+      {type:'note',label:'Album covers: Kaggle “20k Album Covers within 20 Genres”',href:'https://www.kaggle.com/datasets/michaeljkerr/20k-album-covers-within-20-genres'},
+      {type:'note',label:'Anime: Kaggle “MyAnimeList Top 10,000 Anime”',href:'https://www.kaggle.com/datasets/furkanark/myanimelist-top-10000-anime-dataset'},
     ],
     async process(inputs,p,node){
       const src=inputs[0]; if(!src) return null;

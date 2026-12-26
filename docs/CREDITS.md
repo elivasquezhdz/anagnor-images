@@ -45,3 +45,13 @@ to 96×144) from the Kaggle dataset **Movie Genre from its Poster**
 (<https://www.kaggle.com/datasets/neha1703/movie-genre-from-its-poster>), whose
 poster images come from IMDb. Posters remain the property of their respective
 rights holders. The atlas is built with `tools/build_poster_atlas.py`.
+
+The album tiles (`albums-N.jpg`) are 2,400 album covers (downscaled to 120×120)
+from the Kaggle dataset **20k Album Covers within 20 Genres**
+(<https://www.kaggle.com/datasets/michaeljkerr/20k-album-covers-within-20-genres>),
+leaving out its Death Metal folder. The anime tiles (`anime-N.jpg`) are 2,400
+anime posters (downscaled to 96×144) fetched from the MyAnimeList image URLs in
+**MyAnimeList Top 10,000 Anime**
+(<https://www.kaggle.com/datasets/furkanark/myanimelist-top-10000-anime-dataset>),
+leaving out ecchi and adult titles. Covers and posters remain the property of
+their respective rights holders.
