@@ -1347,7 +1347,21 @@ const FillFx=(function(){
     }
     return out;
   }
-  function apply(srcData,w,h,p){
+  // Let the original show through the filled pixels: t=0 → solid fill, t=1 → invisible.
+  // Alpha-weighted so transparent areas of a cut-out don't bleed dark into the fill.
+  function fade(srcData,filled,t){
+    if(!(t>0)) return filled;
+    t=Math.min(1,t);
+    const s=srcData.data, d=filled.data;
+    for(let i=0;i<d.length;i+=4){
+      const ws=s[i+3]*t, wd=d[i+3]*(1-t), a=ws+wd;
+      if(a>0){ d[i]=(s[i]*ws+d[i]*wd)/a; d[i+1]=(s[i+1]*ws+d[i+1]*wd)/a; d[i+2]=(s[i+2]*ws+d[i+2]*wd)/a; }
+      d[i+3]=a;
+    }
+    return filled;
+  }
+  function apply(srcData,w,h,p){ return fade(srcData,solid(srcData,w,h,p),p.transparency); }
+  function solid(srcData,w,h,p){
     if(p.diagonal) return fillDiagonal(srcData,w,h,p.dx,p.dy,p.slope);
     if(p.combined){ let r=fillDirection(srcData,w,h,p.hDir,p.hStart); return fillDirection(r,w,h,p.vDir,p.vStart); }
     return fillRect(srcData,w,h,p.dir,p.startX,p.startY,p.stopX,p.stopY);
@@ -2182,6 +2196,7 @@ function fillParams(prefix,vis){
     {key:k('HPct'),label:'H fill',type:'range',min:0,max:100,step:1,default:40,suffix:'%',showIf:comb},
     {key:k('VDir'),label:'V direction',type:'select',options:[{value:'up',label:'Up'},{value:'down',label:'Down'}],default:'down',showIf:comb},
     {key:k('VPct'),label:'V fill',type:'range',min:0,max:100,step:1,default:30,suffix:'%',showIf:comb},
+    {key:k('Transparency'),label:'Transparency',type:'range',min:0,max:100,step:1,default:0,suffix:'%',showIf:vis},
   ];
 }
 
@@ -2581,7 +2596,8 @@ const NODE_TYPES={
       const w=src.width,h=src.height, data=canvasData(src);
       const pp={ diagonal:p.Dir==='diagonal', combined:!!p.Combined, dir:p.Dir,
         startX:+p.StartX/100, stopX:+p.StopX/100, startY:+p.StartY/100, stopY:+p.StopY/100,
-        dx:+p.Dx/100, dy:+p.Dy/100, slope:+p.Slope, hDir:p.HDir, hStart:+p.HPct/100, vDir:p.VDir, vStart:+p.VPct/100 };
+        dx:+p.Dx/100, dy:+p.Dy/100, slope:+p.Slope, hDir:p.HDir, hStart:+p.HPct/100, vDir:p.VDir, vStart:+p.VPct/100,
+        transparency:(+p.Transparency||0)/100 };
       return maskApply(src, dataToCanvas(FillFx.apply(data,w,h,pp)), inputs[1], p.maskSide);
     }
   },
